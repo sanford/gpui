@@ -1131,6 +1131,15 @@ impl DirectWriteState {
             &self.custom_font_collection,
             &components.locale,
         ));
+        // Fonts are found by their typographic family names too.
+        for collection in [&self.system_font_collection, &self.custom_font_collection] {
+            result.extend(get_typographic_names_from_collection(
+                collection,
+                &components.locale,
+            ));
+        }
+        result.sort_unstable();
+        result.dedup();
         result
     }
 }
@@ -1797,6 +1806,39 @@ fn wws_family_for_typographic_family(
     }
 }
 
+/// The typographic family names of a collection's fonts, in the locale's
+/// language where a font has it.
+fn get_typographic_names_from_collection(
+    collection: &IDWriteFontCollection1,
+    locale: &HSTRING,
+) -> impl Iterator<Item = String> {
+    // SAFETY: `collection` is a valid font collection, and `locale` outlives
+    // the call.
+    let names = unsafe {
+        maybe!({
+            collection
+                .GetFontSet()
+                .log_err()?
+                .GetPropertyValues2(DWRITE_FONT_PROPERTY_ID_TYPOGRAPHIC_FAMILY_NAME, locale)
+                .log_err()
+        })
+    };
+    names.into_iter().flat_map(|names| {
+        // SAFETY: `names` is a valid string list.
+        let count = unsafe { names.GetCount() };
+        (0..count).filter_map(move |index| {
+            // SAFETY: `index` is below the list's count, and `name` has room
+            // for the string and its null terminator.
+            unsafe {
+                let length = names.GetStringLength(index).log_err()? as usize;
+                let mut name = vec![0u16; length + 1];
+                names.GetString(index, &mut name).log_err()?;
+                Some(String::from_utf16_lossy(&name[..length]))
+            }
+        })
+    })
+}
+
 fn font_face_to_font(font_face: &IDWriteFontFace3, locale: &HSTRING) -> Option<Font> {
     let localized_family_name = unsafe { font_face.GetFamilyNames().log_err() }?;
     let family_name = get_name(localized_family_name, locale).log_err()?;
@@ -1991,7 +2033,10 @@ fn is_line_separator(character: char) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::DirectWriteTextSystem;
+    use super::{
+        DirectWriteTextSystem, get_font_names_from_collection,
+        get_typographic_names_from_collection,
+    };
     use crate::direct_write::{StringIndexConverter, glyph_utf16_start_indices};
     use anyhow::Result;
     use gpui::{
@@ -2389,6 +2434,34 @@ mod tests {
         };
         assert_eq!(family_at(0).as_deref(), Some("GpuiTestColor"));
         assert_eq!(family_at(1).as_deref(), Some("Lilex"));
+        Ok(())
+    }
+
+    #[test]
+    fn families_are_found_by_typographic_name() -> Result<()> {
+        let fonts = DirectWriteTextSystem::new()?;
+        // Typographic names no weight-stretch-style family has, such as
+        // Windows 11's Segoe UI Variable, whose optical size axis splits it
+        // into "Segoe UI Variable Text" and others.
+        let typographic_only: Vec<String> = {
+            let state = fonts.state.read();
+            let locale = &fonts.components.locale;
+            let wws_names = get_font_names_from_collection(&state.system_font_collection, locale);
+            get_typographic_names_from_collection(&state.system_font_collection, locale)
+                .filter(|name| !wws_names.contains(name))
+                .collect()
+        };
+        let all_font_names = fonts.all_font_names();
+        for family in typographic_only {
+            assert!(all_font_names.contains(&family), "{family} is not listed");
+            for weight in [FontWeight::NORMAL, FontWeight::BOLD] {
+                fonts.font_id(&Font {
+                    family: family.clone().into(),
+                    weight,
+                    ..Default::default()
+                })?;
+            }
+        }
         Ok(())
     }
 
