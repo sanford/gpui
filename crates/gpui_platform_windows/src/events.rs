@@ -1340,7 +1340,7 @@ impl WindowsWindowInner {
     }
 
     fn handle_gpui_events(
-        &self,
+        self: &Rc<Self>,
         handle: HWND,
         message: u32,
         wparam: WPARAM,
@@ -1359,12 +1359,28 @@ impl WindowsWindowInner {
         }
     }
 
-    fn handle_start_external_drag(&self, handle: HWND) -> Option<isize> {
-        let paths = self.state.pending_external_drag.take()?;
-        start_file_drag(handle, &paths).log_err();
+    fn handle_start_external_drag(self: &Rc<Self>, handle: HWND) -> Option<isize> {
+        let global = self.state.pending_external_drag.take()?;
+        start_file_drag(handle, global).log_err();
+        // GPUI handed its drag to the platform when it accepted this drag, and only `Ended`
+        // gives it back. When this message is handled in a nested message loop while the
+        // input callback is running, deliver `Ended` once that update completes instead.
+        let ended = PlatformInput::FileDrop(FileDropEvent::Ended);
         if let Some(mut func) = self.state.callbacks.input.take() {
-            func(PlatformInput::FileDrop(FileDropEvent::Ended));
+            func(ended);
             self.state.callbacks.input.set(Some(func));
+        } else {
+            let this = self.clone();
+            self.executor
+                .spawn(async move {
+                    if let Some(mut func) = this.state.callbacks.input.take() {
+                        func(ended);
+                        this.state.callbacks.input.set(Some(func));
+                    } else {
+                        log::error!("dropped FileDropEvent::Ended: input callback is in use");
+                    }
+                })
+                .detach();
         }
         Some(0)
     }

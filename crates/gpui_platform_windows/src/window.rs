@@ -92,7 +92,9 @@ pub struct WindowsWindowState {
     hwnd: HWND,
     pub(crate) a11y: RefCell<Option<A11yState>>,
     pub mouse_position: Cell<Point<Pixels>>,
-    pub(crate) pending_external_drag: RefCell<Option<FileDragPaths>>,
+    /// The `CF_HDROP` data of a drag that `start_external_drag` accepted, waiting for
+    /// `WM_GPUI_START_EXTERNAL_DRAG` to start the OS drag outside of GPUI's update.
+    pub(crate) pending_external_drag: RefCell<Option<Owned<HGLOBAL>>>,
 }
 
 pub(crate) struct WindowsWindowInner {
@@ -1110,13 +1112,17 @@ impl PlatformWindow for WindowsWindow {
 
     fn start_external_drag(&self, payload: &ExternalDragPayload) -> bool {
         let ExternalDragPayload::Files(paths) = payload;
-        if paths.entries().is_empty() {
-            log::warn!("start_external_drag declined: no paths");
-            return false;
-        }
-        self.state
-            .pending_external_drag
-            .replace(Some(paths.clone()));
+        // Encode the paths now so a payload with nothing draggable declines the drag
+        // instead of handing GPUI's drag to an OS drag that never starts.
+        let global = match drop_files_global(paths) {
+            Ok(global) => global,
+            Err(error) => {
+                log::warn!("start_external_drag declined: {error:#}");
+                return false;
+            }
+        };
+        self.state.pending_external_drag.replace(Some(global));
+        // SAFETY: `self.hwnd` is this window's handle, and the message carries no pointers.
         let posted = unsafe {
             PostMessageW(
                 Some(self.hwnd),
@@ -1347,8 +1353,13 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
     }
 }
 
-pub(crate) fn start_file_drag(hwnd: HWND, paths: &FileDragPaths) -> Result<DROPEFFECT> {
-    let global = drop_files_global(paths)?;
+/// Runs the OS drag loop for `global`, the `CF_HDROP` data built by [`drop_files_global`].
+pub(crate) fn start_file_drag(hwnd: HWND, global: Owned<HGLOBAL>) -> Result<DROPEFFECT> {
+    // SAFETY: `hwnd` is the source window's handle. `format` and `medium` describe `global`,
+    // a valid moveable global holding `CF_HDROP` data, and both outlive the `SetData` call.
+    // With `fRelease` set, a successful `SetData` takes ownership of `global`, so it is
+    // forgotten rather than freed; on failure `?` returns and `global` frees it. The data
+    // object keeps the data alive for as long as drop targets can query it.
     unsafe {
         let data_object: IDataObject = SHCreateDataObject(None, None, None::<&IDataObject>)?;
         let format = FORMATETC {
@@ -1364,6 +1375,8 @@ pub(crate) fn start_file_drag(hwnd: HWND, paths: &FileDragPaths) -> Result<DROPE
             pUnkForRelease: std::mem::ManuallyDrop::new(None),
         };
         data_object.SetData(&format, &medium, true)?;
+        // `SetData` took ownership of the handle and frees it when the data object is released.
+        // Dropping `global` would free it while drop targets can still read it.
         std::mem::forget(global);
         Ok(SHDoDragDrop(
             Some(hwnd),
@@ -1392,6 +1405,9 @@ fn drop_files_global(paths: &FileDragPaths) -> Result<Owned<HGLOBAL>> {
     wide.push(0);
 
     let header_size = std::mem::size_of::<DROPFILES>();
+    // SAFETY: The allocation holds the `DROPFILES` header followed by `wide`, and both writes
+    // stay within it. `GlobalLock` returns memory aligned for any type, and the header size
+    // keeps the path list `u16`-aligned. `global` frees the memory on the error path.
     unsafe {
         let global = Owned::new(GlobalAlloc(
             GMEM_MOVEABLE,
@@ -1923,16 +1939,21 @@ mod tests {
             (PathBuf::from(r"C:\Users\Public\Documents"), true),
             (PathBuf::from(r"C:\Temp\naïve file.txt"), false),
             (PathBuf::from("C:\\Temp\\bad\0name"), false),
+            (PathBuf::from(r"C:\Temp\after skipped.txt"), false),
         ]);
         let global = drop_files_global(&paths).unwrap();
         let mut names = Vec::new();
         crate::with_file_names(HDROP(global.0), |name| names.push(name));
         assert_eq!(
             names,
-            [r"C:\Users\Public\Documents", r"C:\Temp\naïve file.txt"]
+            [
+                r"C:\Users\Public\Documents",
+                r"C:\Temp\naïve file.txt",
+                r"C:\Temp\after skipped.txt",
+            ]
         );
 
-        let only_invalid = FileDragPaths::new([(PathBuf::from("bad\0name"), false)]);
+        let only_invalid = FileDragPaths::new([(PathBuf::from("C:\\bad\0name"), false)]);
         assert!(drop_files_global(&only_invalid).is_err());
     }
 
