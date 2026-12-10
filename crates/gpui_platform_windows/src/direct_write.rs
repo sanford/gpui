@@ -2647,9 +2647,9 @@ mod tests {
     fn test_variable_font_draws_bold_with_its_bold_instance() -> Result<()> {
         let fonts = DirectWriteTextSystem::new()?;
         fonts.add_fonts(vec![std::borrow::Cow::Borrowed(include_bytes!(
-            "../../gpui/test_fonts/GoogleSansCode-Variable.ttf"
+            "../../gpui/test_fonts/GpuiTestVariable.ttf"
         ))])?;
-        let family = "Google Sans Code";
+        let family = "GpuiTestVariable";
         let regular = fonts.font_id(&gpui::font(family))?;
         let bold = fonts.font_id(&Font {
             weight: FontWeight::BOLD,

@@ -946,10 +946,10 @@ mod tests {
         let fonts = AppleTextSystem::new();
         fonts
             .add_fonts(vec![std::borrow::Cow::Borrowed(include_bytes!(
-                "../../gpui/test_fonts/GoogleSansCode-Variable.ttf"
+                "../../gpui/test_fonts/GpuiTestVariable.ttf"
             ))])
             .unwrap();
-        let family = "Google Sans Code";
+        let family = "GpuiTestVariable";
         let regular = fonts.font_id(&font(family)).unwrap();
         let bold = fonts
             .font_id(&gpui::Font {

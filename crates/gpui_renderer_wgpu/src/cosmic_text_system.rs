@@ -1435,11 +1435,11 @@ mod tests {
 
     #[test]
     fn variable_font_draws_bold_with_its_bold_instance() -> Result<()> {
-        let text_system = CosmicTextSystem::new_without_system_fonts("Google Sans Code");
+        let text_system = CosmicTextSystem::new_without_system_fonts("GpuiTestVariable");
         text_system.add_fonts(vec![Cow::Borrowed(include_bytes!(
-            "../../gpui/test_fonts/GoogleSansCode-Variable.ttf"
+            "../../gpui/test_fonts/GpuiTestVariable.ttf"
         ))])?;
-        let family = "Google Sans Code";
+        let family = "GpuiTestVariable";
         let regular = text_system.font_id(&gpui::font(family))?;
         let bold = text_system.font_id(&Font {
             weight: gpui::FontWeight::BOLD,
