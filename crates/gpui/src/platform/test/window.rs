@@ -69,6 +69,7 @@ pub(crate) struct TestWindowState {
     appearance: WindowAppearance,
     decorations: Decorations,
     external_drag_files: Vec<(PathBuf, bool)>,
+    external_drag_image: Option<crate::DragImage>,
     start_external_drag_result: bool,
 }
 
@@ -174,6 +175,7 @@ impl TestWindow {
             appearance: WindowAppearance::Light,
             decorations: Decorations::default(),
             external_drag_files: Vec::new(),
+            external_drag_image: None,
             start_external_drag_result: false,
         })))
     }
@@ -426,6 +428,11 @@ impl TestWindow {
 
     pub fn external_drag_files(&self) -> Vec<(PathBuf, bool)> {
         self.0.lock().external_drag_files.clone()
+    }
+
+    /// The image of the last drag handed to the platform.
+    pub fn external_drag_image(&self) -> Option<crate::DragImage> {
+        self.0.lock().external_drag_image.clone()
     }
 
     pub fn set_start_external_drag_result(&self, result: bool) {
@@ -930,6 +937,7 @@ impl PlatformWindow for TestWindow {
         match payload {
             crate::ExternalDragPayload::Files(paths) => {
                 state.external_drag_files.extend_from_slice(paths.entries());
+                state.external_drag_image = paths.image().cloned();
             }
         }
         state.start_external_drag_result
