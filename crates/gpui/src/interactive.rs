@@ -1,7 +1,7 @@
 use crate::{
-    BackGestureEvent, Bounds, Capslock, Context, DevicePixels, Empty, Instant, IntoElement,
-    Keystroke, LongPressEvent, Modifiers, Pixels, Point, Render, RenderImage, Size, TouchDragEvent,
-    Window, point, seal::Sealed, size,
+    BackGestureEvent, Bounds, Capslock, Context, DevicePixels, Empty, IntoElement, Keystroke,
+    LongPressEvent, Modifiers, Pixels, Point, Render, RenderImage, Size, TouchDragEvent, Window,
+    point, seal::Sealed, size,
 };
 use smallvec::SmallVec;
 use std::{any::Any, fmt::Debug, ops::Deref, path::PathBuf, sync::Arc};
