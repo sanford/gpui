@@ -16,8 +16,14 @@ use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::
 use gpui::CursorStyle;
 
 pub(super) fn to_shape(style: CursorStyle) -> Shape {
+    // Mini patch: a cursor the app drew shows its fallback here, for now.
+    if let CursorStyle::Custom(cursor) = style {
+        return to_shape(cursor.fallback());
+    }
     match style {
         CursorStyle::Arrow => Shape::Default,
+        // Mini patch: taken care of above.
+        CursorStyle::Custom(_) => Shape::Default,
         CursorStyle::IBeam => Shape::Text,
         CursorStyle::Crosshair => Shape::Crosshair,
         CursorStyle::ClosedHand => Shape::Grabbing,

@@ -3325,6 +3325,183 @@ pub enum CursorStyle {
     /// A cursor indicating that the operation will result in a context menu
     /// corresponds to the CSS cursor value `context-menu`
     ContextualMenu,
+
+    /// Mini patch: a cursor drawn by the app, registered with
+    /// [`CustomCursor::register`]. A platform that can't show one shows its
+    /// fallback, a system cursor.
+    Custom(CustomCursor),
+}
+
+impl CursorStyle {
+    /// Mini patch: the system cursor to show for this one: itself, or a
+    /// custom cursor's fallback.
+    pub fn system(self) -> CursorStyle {
+        match self {
+            CursorStyle::Custom(cursor) => cursor.fallback(),
+            style => style,
+        }
+    }
+}
+
+/// Mini patch: a cursor the app drew, as [`CursorStyle::Custom`] names it.
+/// Made by [`CustomCursor::register`]; it lasts as long as the process.
+#[derive(Copy, Clone, Default, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub struct CustomCursor(u32);
+
+/// Mini patch: one image of a custom cursor, at one scale: straight (not
+/// premultiplied) RGBA rows, `width` by `height` pixels.
+#[derive(Clone, Debug)]
+pub struct CursorImage {
+    /// Its width in pixels.
+    pub width: u32,
+    /// Its height in pixels.
+    pub height: u32,
+    /// Its pixels, RGBA, row by row from the top.
+    pub rgba: Vec<u8>,
+}
+
+/// Mini patch: what a custom cursor looks like.
+#[derive(Clone, Debug)]
+pub struct CustomCursorSpec {
+    /// Its size in points: each image is shown at it, so a 2x image has
+    /// twice the pixels each way.
+    pub size: Size<f32>,
+    /// The point it points with, in points from its top left.
+    pub hotspot: Point<f32>,
+    /// The same cursor at one or more scales (1x, 2x, …): the platform
+    /// takes the one that suits the screen.
+    pub images: Vec<CursorImage>,
+    /// The system cursor to show where custom ones can't be shown.
+    pub fallback: CursorStyle,
+}
+
+impl CustomCursorSpec {
+    /// The cursor at `scale` pixels a point, for a platform that wants it
+    /// at one size: its smallest image at least that big (else its
+    /// biggest), resized to fit, and its hotspot in that image's pixels.
+    pub fn at_scale(&self, scale: f32) -> Option<(CursorImage, Point<u32>)> {
+        let (w, h) = (
+            (self.size.width * scale).round().max(1.0) as u32,
+            (self.size.height * scale).round().max(1.0) as u32,
+        );
+        let image = self
+            .images
+            .iter()
+            .filter(|i| {
+                i.width > 0 && i.height > 0 && i.rgba.len() == (i.width * i.height * 4) as usize
+            })
+            .min_by_key(|i| {
+                if i.width >= w {
+                    (0, i.width)
+                } else {
+                    (1, u32::MAX - i.width)
+                }
+            })?;
+        let hotspot = Point {
+            x: (self.hotspot.x * scale).round().clamp(0.0, (w - 1) as f32) as u32,
+            y: (self.hotspot.y * scale).round().clamp(0.0, (h - 1) as f32) as u32,
+        };
+        Some((image.resized(w, h), hotspot))
+    }
+}
+
+impl CursorImage {
+    /// This image at `w` by `h`: each pixel the average of those it covers
+    /// when it shrinks (weighted by alpha, so clear ones add no colour), the
+    /// nearest when it grows.
+    pub fn resized(&self, w: u32, h: u32) -> CursorImage {
+        if (self.width, self.height) == (w, h) {
+            return self.clone();
+        }
+        let (sw, sh) = (self.width as f32 / w as f32, self.height as f32 / h as f32);
+        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let (x0, y0) = (
+                    ((x as f32 * sw) as u32).min(self.width - 1),
+                    ((y as f32 * sh) as u32).min(self.height - 1),
+                );
+                let x1 = (((x + 1) as f32 * sw).ceil() as u32).clamp(x0 + 1, self.width);
+                let y1 = (((y + 1) as f32 * sh).ceil() as u32).clamp(y0 + 1, self.height);
+                let mut sum = [0f32; 4];
+                for sy in y0..y1 {
+                    for sx in x0..x1 {
+                        let p = &self.rgba[((sy * self.width + sx) * 4) as usize..][..4];
+                        let a = p[3] as f32;
+                        sum[0] += p[0] as f32 * a;
+                        sum[1] += p[1] as f32 * a;
+                        sum[2] += p[2] as f32 * a;
+                        sum[3] += a;
+                    }
+                }
+                let n = ((x1 - x0) * (y1 - y0)) as f32;
+                let c = |v: f32| {
+                    if sum[3] > 0.0 {
+                        (v / sum[3]).round().min(255.0) as u8
+                    } else {
+                        0
+                    }
+                };
+                rgba.extend([
+                    c(sum[0]),
+                    c(sum[1]),
+                    c(sum[2]),
+                    (sum[3] / n).round().min(255.0) as u8,
+                ]);
+            }
+        }
+        CursorImage {
+            width: w,
+            height: h,
+            rgba,
+        }
+    }
+
+    /// Its pixels premultiplied, as BGRA bytes: 32-bit ARGB in little-endian
+    /// order, as X11's RENDER and Wayland's shared memory take them.
+    pub fn premultiplied_bgra(&self) -> Vec<u8> {
+        self.rgba
+            .chunks_exact(4)
+            .flat_map(|p| {
+                let a = p[3] as u16;
+                let m = |c: u8| ((c as u16 * a + 127) / 255) as u8;
+                [m(p[2]), m(p[1]), m(p[0]), p[3]]
+            })
+            .collect()
+    }
+}
+
+static CUSTOM_CURSORS: std::sync::Mutex<Vec<Arc<CustomCursorSpec>>> =
+    std::sync::Mutex::new(Vec::new());
+
+impl CustomCursor {
+    /// Keep `spec` for the life of the process, and name it.
+    pub fn register(spec: CustomCursorSpec) -> Self {
+        let mut all = CUSTOM_CURSORS.lock().unwrap_or_else(|e| e.into_inner());
+        all.push(Arc::new(spec));
+        CustomCursor(all.len() as u32)
+    }
+
+    /// What it looks like; `None` for the default, unregistered one.
+    pub fn spec(self) -> Option<Arc<CustomCursorSpec>> {
+        let all = CUSTOM_CURSORS.lock().unwrap_or_else(|e| e.into_inner());
+        (self.0 as usize)
+            .checked_sub(1)
+            .and_then(|i| all.get(i).cloned())
+    }
+
+    /// A number for it, unique in the process, for platforms to cache by.
+    pub fn id(self) -> u32 {
+        self.0
+    }
+
+    /// The system cursor to show instead of it.
+    pub fn fallback(self) -> CursorStyle {
+        match self.spec().map(|s| s.fallback) {
+            Some(CursorStyle::Custom(_)) | None => CursorStyle::Arrow,
+            Some(style) => style,
+        }
+    }
 }
 
 /// A clipboard item that should be copied to the clipboard

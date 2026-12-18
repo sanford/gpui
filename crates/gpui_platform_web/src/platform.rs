@@ -568,8 +568,9 @@ impl Platform for WebPlatform {
     }
 
     fn set_cursor_style(&self, style: CursorStyle) {
-        let css_cursor = match style {
-            CursorStyle::Arrow => "default",
+        // Mini patch: a cursor the app drew shows its fallback here.
+        let css_cursor = match style.system() {
+            CursorStyle::Arrow | CursorStyle::Custom(_) => "default",
             CursorStyle::IBeam => "text",
             CursorStyle::Crosshair => "crosshair",
             CursorStyle::ClosedHand => "grabbing",
